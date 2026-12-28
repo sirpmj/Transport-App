@@ -12937,9 +12937,10 @@ function report(){
  const b=balances(),a=Object.entries(b).filter(x=>Math.abs(x[1].v)>.004);
  const tot=g=>a.filter(x=>x[1].g===g).reduce((s,x)=>s+x[1].v,0), profit=-tot('Income')-tot('Expense');
  const party=a.filter(x=>x[1].g==='Party');
+ if(page==='Ledger List')return [['Ledger','Group','Balance'],...Object.entries(b).sort().map(([n,x])=>[n,x.g,side(x.v)])];
  if(page==='Dashboard')return [['Summary','Amount'],['Freight & other income',num(-tot('Income'))],['Expenses',num(tot('Expense'))],['Net profit',num(profit)],['Cash balance',side(b.Cash.v)],['Bank balance',side(b.Bank.v)],['Receivable from parties',num(party.reduce((s,x)=>s+Math.max(x[1].v,0),0))],['Payable to parties',num(party.reduce((s,x)=>s+Math.max(-x[1].v,0),0))]];
  if(page==='Vouchers')return [['Date','Type','Debit','Credit','Amount','Narration',''],...list.map(old).map(e=>[e.date,e.type,e.dr,e.cr,num(e.amount),e.narration||'',e.id])];
- if(page==='Ledger'){let r=0;return [['Date','Particulars','Narration','Debit','Credit','Balance'],...all().filter(e=>e.dr===pick||e.cr===pick).map(e=>{const d=e.dr===pick;r+=d?+e.amount:-e.amount;return [e.date,d?e.cr:e.dr,e.narration||'',d?num(e.amount):'',d?'':num(e.amount),side(r)]})]}
+ if(page==='Ledger'){let r=0;return [['Date','Particulars','Narration','Debit','Credit','Balance'],...all().filter(e=>(e.dr===pick||e.cr===pick)&&+e.amount).map(e=>{const d=e.dr===pick;r+=d?+e.amount:-e.amount;return [e.date,d?e.cr:e.dr,e.narration||'',d?num(e.amount):'',d?'':num(e.amount),side(r)]})]}
  if(page==='Trial Balance'){const s=f=>num(a.reduce((t,x)=>t+Math.max(f*x[1].v,0),0));return [['Account','Group','Debit','Credit'],...a.map(([n,x])=>[n,x.g,x.v>0?num(x.v):'',x.v<0?num(-x.v):'']),['TOTAL','',s(1),s(-1)]]}
  if(page==='Profit & Loss')return [['Account','Group','Amount'],...a.filter(x=>x[1].g==='Income'||x[1].g==='Expense').map(([n,x])=>[n,x.g,num(Math.abs(x.v))]),['NET PROFIT','',num(profit)]];
  if(page==='Vehicle Profit'){const v={};all().forEach(e=>{const k=e.tanker||'Unassigned';if(e.crGroup==='Income')(v[k]??=[0,0])[0]+=+e.amount;if(e.drGroup==='Expense')(v[k]??=[0,0])[1]+=+e.amount});return [['Vehicle','Income','Expense','Profit'],...Object.entries(v).map(([k,[i,x]])=>[k,num(i),num(x),num(i-x)])]}
@@ -12947,7 +12948,7 @@ function report(){
  const at=as.reduce((s,x)=>s+x[1].v,0),lt=profit-li.reduce((s,x)=>s+x[1].v,0);
  return [['Side','Account','Amount'],...as.map(([n,x])=>['Asset',n,num(x.v)]),['','TOTAL ASSETS',num(at)],...li.map(([n,x])=>['Liability',n,num(-x.v)]),['Liability','Profit for the year',num(profit)],['','TOTAL LIABILITIES',num(lt)]];
 }
-const PAGES=['Dashboard','New Voucher','Vouchers','Ledger','Trial Balance','Profit & Loss','Balance Sheet','Vehicle Profit'];
+const PAGES=['New Ledger','Ledger List','Dashboard','New Voucher','Vouchers','Ledger','Trial Balance','Profit & Loss','Balance Sheet','Vehicle Profit'];
 document.body.insertAdjacentHTML('beforeend',`<style>
 #acBtn{position:fixed;right:14px;bottom:14px;z-index:2147483000;padding:12px 18px;border:0;border-radius:30px;background:#1e3a8a;color:#fff;font-weight:700}
 #acBox{display:none;position:fixed;inset:0;z-index:2147483001;background:#f1f5f9;color:#111;font:14px system-ui,sans-serif;flex-direction:column}
@@ -12962,8 +12963,8 @@ document.body.insertAdjacentHTML('beforeend',`<style>
 <p>Debit <input id="vDr" list="acList" placeholder="Account"><select id="vDg"></select></p><p>Credit <input id="vCr" list="acList" placeholder="Account"><select id="vCg"></select></p>
 <input id="vAmt" type="number" min="0" step="0.01" placeholder="Amount"><input id="vVeh" placeholder="Vehicle no."><input id="vNote" placeholder="Narration"><button id="vSave">Save Voucher</button>
 <p>Receipt: debit Cash/Bank, credit Party. Expense: debit expense, credit Cash/Bank. Opening: debit Party, credit Opening Balance.</p></div>
-<div id="acBar"><select id="acPick"></select><button id="acPrint">Print</button><button id="acCsv">Export CSV</button></div><div id="acOut" style="overflow-x:auto"></div><datalist id="acList"></datalist></div></div></div>`);
-['vDg','vCg'].forEach(i=>$(i).innerHTML=['Party','Asset','Liability','Income','Expense'].map(g=>`<option>${g}</option>`).join(''));
+<div id="lForm"><p><input id="lName" placeholder="Ledger name"><select id="lGrp"></select></p><p><input id="lBal" type="number" min="0" step="0.01" placeholder="Opening balance"><select id="lSide"><option>Dr</option><option>Cr</option></select></p><button id="lSave">Create Ledger</button></div><div id="acBar"><select id="acPick"></select><button id="acPrint">Print</button><button id="acCsv">Export CSV</button></div><div id="acOut" style="overflow-x:auto"></div><datalist id="acList"></datalist></div></div></div>`);
+['vDg','vCg','lGrp'].forEach(i=>$(i).innerHTML=['Party','Asset','Liability','Income','Expense'].map(g=>`<option>${g}</option>`).join(''));
 function draw(){
  const names=Object.keys(balances()).sort();
  if(!names.includes(pick))pick=names[0];
@@ -12971,10 +12972,11 @@ function draw(){
  document.querySelectorAll('#acNav button').forEach(x=>x.className=x.dataset.p===page?'on':'');
  $('acList').innerHTML=names.map(n=>`<option value="${esc(n)}">`).join('');
  $('acForm').style.display=page==='New Voucher'?'block':'none';
- $('acBar').style.display=$('acOut').style.display=page==='New Voucher'?'none':'block';
+ $('lForm').style.display=page==='New Ledger'?'block':'none';
+ $('acBar').style.display=$('acOut').style.display=page==='New Voucher'||page==='New Ledger'?'none':'block';
  $('acPick').style.display=page==='Ledger'?'inline':'none';
  $('acPick').innerHTML=names.map(n=>`<option ${n===pick?'selected':''}>${esc(n)}</option>`).join('');
- if(page==='New Voucher')return;
+ if(page==='New Voucher'||page==='New Ledger')return;
  view=report();
  $('acOut').innerHTML='<table>'+view.map((r,i)=>'<tr>'+r.map((c,j)=>page==='Vouchers'&&j===6?(i?`<td>${isAdmin()?`<button data-del="${esc(c)}">Delete</button>`:''}</td>`:'<th></th>'):i?`<td>${esc(c)}</td>`:`<th>${c}</th>`).join('')+'</tr>').join('')+'</table>';
 }
@@ -12993,6 +12995,12 @@ $('vSave').onclick=()=>{
  $('vAmt').value=$('vNote').value='';alert('Voucher saved.');
 };
 $('acBox').addEventListener('click',ev=>{const d=ev.target.dataset;if(d.p){page=d.p;draw()}if(d.del&&confirm('Delete this voucher?'))col().doc(d.del).delete().catch(x=>alert(x.message))});
+$('lSave').onclick=()=>{const n=$('lName').value.trim(),g=$('lGrp').value,v=+$('lBal').value||0,dr=$('lSide').value==='Dr';
+ if(!n)return alert('Enter a ledger name.');
+ if(Object.keys(balances()).some(x=>x.toLowerCase()===n.toLowerCase()))return alert('This ledger already exists.');
+ const o='Opening Balance';col().add({type:'Master',date:$('vDate').value,dr:dr?n:o,cr:dr?o:n,drGroup:dr?g:'Liability',crGroup:dr?'Liability':g,amount:v,narration:'Opening balance',by:currentUser.email}).catch(x=>alert(x.message));
+ $('lName').value=$('lBal').value='';alert('Ledger created.')};
+window.acGo=p=>{page=p;if($('acBox').style.display==='flex')draw();else $('acBtn').onclick()};
 $('acPick').onchange=e=>{pick=e.target.value;draw()};
 $('acPrint').onclick=()=>window.print();
 $('acCsv').onclick=()=>{const csv=view.map(r=>(page==='Vouchers'?r.slice(0,6):r).map(c=>{let s=String(c??'');if(/^[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'}).join(',')).join('\n');
@@ -13004,6 +13012,42 @@ document.getElementById("loginPassword")?.insertAdjacentHTML("afterend",'<a href
 document.getElementById("forgotPw")?.addEventListener("click",e=>{e.preventDefault();const m=document.getElementById("loginEmail").value.trim();
 if(!m) return alert("Enter your email first.");
 auth.sendPasswordResetEmail(m).then(()=>alert("Password reset link sent to your email.")).catch(x=>alert(x.message));});
+</script>
+<style>
+body{background:#eef2f7!important;font-family:system-ui,sans-serif!important}
+#mainApp button{border-radius:6px!important;box-shadow:none!important}
+#mainApp input,#mainApp select{border:1px solid #cbd5e1!important;border-radius:6px!important}
+#mainApp table{background:#fff;border-collapse:collapse}#mainApp th{background:#1e293b!important;color:#fff!important}#mainApp td{border-bottom:1px solid #e2e8f0}
+#side{display:none;position:fixed;top:0;bottom:0;left:0;width:220px;overflow:auto;background:#0f172a;z-index:120;padding-bottom:30px}
+#side h4{color:#64748b;font-size:11px;margin:14px 14px 4px}#side button{display:block;width:100%;border:0;background:none;color:#e2e8f0;text-align:left;padding:9px 16px;font-size:14px;cursor:pointer}
+#side button:hover,#side button.on{background:#2563eb}
+#burger{display:none;position:fixed;left:10px;bottom:10px;z-index:121;border:0;border-radius:8px;background:#0f172a;color:#fff;padding:12px 15px}
+body.in #side{display:block}body.in{padding-left:220px!important}
+#acBtn,#acNav,#acClose,button[onclick="toggleTopMenu()"]{display:none!important}
+body.in #acBox{left:220px;z-index:100}
+@media(max-width:800px){body.in{padding-left:0!important}body.in #side{display:none}body.in.open #side{display:block}body.in #burger{display:block}body.in #acBox{left:0}}
+@media print{#side,#burger{display:none!important}body.in{padding-left:0!important}body.in #acBox{left:0}}
+</style><nav id="side"></nav><button id="burger">☰ Menu</button>
+<script>
+(()=>{
+const app=document.getElementById('mainApp'),side=document.getElementById('side');
+const close=()=>{if(document.getElementById('acBox').style.display==='flex')document.getElementById('acClose').click()};
+const to=e=>{close();e?.scrollIntoView({behavior:'smooth',block:'start'})};
+const card=t=>()=>to([...app.querySelectorAll('h3')].find(h=>h.textContent.includes(t)));
+const trips_=v=>()=>{currentBillView=v;showTrips();to(document.getElementById('searchBox'))};
+const run=f=>()=>{close();f()};
+const ac=p=>()=>acGo(p);
+const menu={MAIN:[['Dashboard',ac('Dashboard')],['Home Screen',run(()=>scrollTo(0,0))]],
+MASTERS:[['New Ledger',ac('New Ledger')],['Ledger List',ac('Ledger List')],['New Customer',card('Customer')],['Customer List',run(()=>openCustomerModal())],['New Vehicle',card('Vehicle')],['Vehicle List',run(()=>openTankerModal())],['New Route',run(()=>openAddRoutePopup())],['Route List',run(()=>openRouteModal())]],
+TRANSPORT:[['Trip Entry',()=>{const t=document.getElementById('tripSection');if(t.style.display!=='block')toggleSection('tripSection');to(t)}],['Pending Trips',trips_('Pending')],['Billed Trips',trips_('Billed')],['Paid Trips',trips_('Paid')],['Pending Bills',run(()=>openPendingBills())]],
+ACCOUNTS:['New Voucher','Vouchers','Ledger','Trial Balance','Profit & Loss','Balance Sheet','Vehicle Profit'].map(p=>[p,ac(p)]),
+SETTINGS:[['Switch Company',run(()=>openCompanyModal())],['Company Settings',run(()=>openCompanySettings())],['Add Company',run(()=>addCompanyMode())],['Backup',run(()=>backupData())],['Logout',run(()=>logoutUser())]]};
+for(const [g,items] of Object.entries(menu)){side.insertAdjacentHTML('beforeend','<h4>'+g+'</h4>');
+ for(const [name,fn] of items){const b=document.createElement('button');b.textContent=name;b.onclick=()=>{side.querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');document.body.classList.remove('open');fn()};side.appendChild(b)}}
+document.getElementById('burger').onclick=()=>document.body.classList.toggle('open');
+const sync=()=>{const on=app.style.display==='block';document.body.classList.toggle('in',on);if(!on)close()};
+new MutationObserver(sync).observe(app,{attributes:true,attributeFilter:['style']});sync();
+})();
 </script>
 </body>
 </html>
