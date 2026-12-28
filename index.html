@@ -4161,11 +4161,9 @@ await db
 email:
 email.toLowerCase(),
 
-approved:true,
+approved:false,
 
-role:"admin",
-
-orgId:userCredential.user.uid,
+role:"user",
 
 companies:{},
 
@@ -4178,7 +4176,7 @@ createdAt:Date.now()
 await auth.signOut();
 
 alert(
-"Account ban gaya! Ab Login karein aur apni company jodein."
+"Registration Submitted.\nWaiting for Admin Approval."
 );
 
 }catch(err){
@@ -4300,12 +4298,7 @@ doc.data();
 
 currentUserRole =
 userData.role || "user";
-/* har transporter ka data alag */
-ORG_UID = userData.orgId || MASTER_ADMIN_UID;
-const oldOrg = localStorage.getItem("orgOwner");
-if(oldOrg !== ORG_UID && (oldOrg || ORG_UID !== MASTER_ADMIN_UID)){
-localStorage.clear(); localStorage.setItem("orgOwner", ORG_UID); location.reload(); return; }
-localStorage.setItem("orgOwner", ORG_UID);
+
 
 /* APPROVAL */
 
@@ -12926,79 +12919,91 @@ z-index:-1;
 </div>
 
 <script>
-/* Accounts module: har entry alag document = multiuser safe, offline queue */
+/* Accounts: double entry, one document per voucher */
 (()=>{
-const $=id=>document.getElementById(id), money=n=>'₹'+(+n||0).toLocaleString('en-IN',{maximumFractionDigits:2});
+const $=id=>document.getElementById(id), num=n=>(+n||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-let list=[],unsub=null,tab='ledger',view=[];
+const BASE={'Cash':'Asset','Bank':'Asset','Capital':'Liability','Loans':'Liability','Opening Balance':'Liability','Freight Income':'Income','Other Income':'Income','Diesel':'Expense','Toll':'Expense','Driver Salary':'Expense','Repair & Maintenance':'Expense','Office Expense':'Expense'};
+let list=[],unsub,page='Dashboard',pick='',view=[];
 const col=()=>db.collection('transportData').doc(ORG_UID).collection('companies').doc(activeCompany).collection('accounts_'+getFinancialYear());
-document.body.insertAdjacentHTML('beforeend',`
-<style>#acBtn{position:fixed;right:14px;bottom:14px;z-index:2147483000;padding:12px 16px;border:0;border-radius:30px;background:#1f7a4d;color:#fff;font-weight:700}
-#acBox{display:none;position:fixed;inset:0;z-index:2147483001;background:#fff;color:#111;overflow:auto;padding:12px;font:14px sans-serif}
-#acBox input,#acBox select,#acBox button{padding:9px;margin:3px;border:1px solid #bbb;border-radius:6px;background:#fff;color:#111}
-#acBox table{width:100%;border-collapse:collapse}#acBox td,#acBox th{border:1px solid #ddd;padding:6px;text-align:left}#acOut{overflow-x:auto}</style>
-<button id="acBtn">💰 Accounts</button>
-<div id="acBox"><button id="acClose">✖ Band karein</button><b id="acHead"></b>
-<div><select id="acType"><option value="receipt">Paisa aaya (Receipt)</option><option value="expense">Kharcha</option><option value="payment">Party/vendor ko Payment</option><option value="opening">Party ka purana baaki</option></select>
-<input id="acDate" type="date"><input id="acParty" placeholder="Party / kharche ka naam" list="acParties"><datalist id="acParties"></datalist>
-<input id="acTanker" placeholder="Gaadi no."><select id="acMode"><option>Cash</option><option>Bank</option><option>UPI</option></select>
-<input id="acAmt" type="number" min="0" placeholder="Amount"><input id="acNote" placeholder="Note"><button id="acSave">Save</button></div>
-<div><button data-t="ledger">Party Ledger</button><button data-t="book">Cash/Bank Book</button><button data-t="pl">Profit-Loss</button><button id="acCsv">CSV Export</button></div>
-<div id="acOut"></div></div>`);
-function rows(){
- const t=trips||[];
- if(tab==='book') return [['Date','Type','Naam','Mode','Aaya','Gaya',''],
-  ...list.filter(e=>e.type!=='opening').sort((a,b)=>a.date.localeCompare(b.date)).map(e=>[e.date,e.type,e.party,e.mode,e.type==='receipt'?e.amount:0,e.type==='receipt'?0:e.amount,e.id])];
- if(tab==='pl'){
-  const v={}, add=(k,i,x)=>{(v[k||'Office/Other']??=[0,0])[i]+=+x||0};
-  t.forEach(r=>add(r.tanker,0,r.totalFreight));
-  list.filter(e=>e.type==='expense').forEach(e=>add(e.tanker,1,e.amount));
-  const r=Object.entries(v).map(([k,[a,b]])=>[k,a,b,a-b]);
-  return [['Gaadi','Freight','Kharcha','Munafa'],...r,['TOTAL',...[1,2,3].map(i=>r.reduce((s,x)=>s+x[i],0))]];
- }
- const p={}, add=(k,i,x)=>{if(k)(p[k]??=[0,0])[i]+=+x||0};
- t.forEach(r=>add(r.party,0,r.totalFreight));
- list.forEach(e=>{if(e.type==='opening'||e.type==='payment')add(e.party,0,e.amount);if(e.type==='receipt')add(e.party,1,e.amount)});
- return [['Party','Lena (Debit)','Mila (Credit)','Baaki'],...Object.entries(p).map(([k,[d,c]])=>[k,d,c,d-c])];
+const old=e=>{if(e.dr)return e;const m=e.mode==='Cash'?'Cash':'Bank',p=e.party;
+ const [dr,cr,dg,cg]={receipt:[m,p,'Asset','Party'],expense:[p,m,'Expense','Asset'],payment:[p,m,'Party','Asset'],opening:[p,'Opening Balance','Party','Liability']}[e.type];
+ return {...e,dr,cr,drGroup:dg,crGroup:cg,narration:e.note}};
+const all=()=>[...(trips||[]).map(t=>({date:t.dispatchDate,type:'Freight',dr:t.party,drGroup:'Party',cr:'Freight Income',crGroup:'Income',amount:+t.totalFreight||0,tanker:t.tanker,narration:'LR '+(t.lrNo||'-')})),...list.map(old)].sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+function balances(){const b={};Object.entries(BASE).forEach(([n,g])=>b[n]={g,v:0});
+ all().forEach(e=>{(b[e.dr]??={g:e.drGroup,v:0}).v+=+e.amount;(b[e.cr]??={g:e.crGroup,v:0}).v-=+e.amount});return b}
+const side=v=>num(Math.abs(v))+(v>0?' Dr':v<0?' Cr':'');
+function report(){
+ const b=balances(),a=Object.entries(b).filter(x=>Math.abs(x[1].v)>.004);
+ const tot=g=>a.filter(x=>x[1].g===g).reduce((s,x)=>s+x[1].v,0), profit=-tot('Income')-tot('Expense');
+ const party=a.filter(x=>x[1].g==='Party');
+ if(page==='Dashboard')return [['Summary','Amount'],['Freight & other income',num(-tot('Income'))],['Expenses',num(tot('Expense'))],['Net profit',num(profit)],['Cash balance',side(b.Cash.v)],['Bank balance',side(b.Bank.v)],['Receivable from parties',num(party.reduce((s,x)=>s+Math.max(x[1].v,0),0))],['Payable to parties',num(party.reduce((s,x)=>s+Math.max(-x[1].v,0),0))]];
+ if(page==='Vouchers')return [['Date','Type','Debit','Credit','Amount','Narration',''],...list.map(old).map(e=>[e.date,e.type,e.dr,e.cr,num(e.amount),e.narration||'',e.id])];
+ if(page==='Ledger'){let r=0;return [['Date','Particulars','Narration','Debit','Credit','Balance'],...all().filter(e=>e.dr===pick||e.cr===pick).map(e=>{const d=e.dr===pick;r+=d?+e.amount:-e.amount;return [e.date,d?e.cr:e.dr,e.narration||'',d?num(e.amount):'',d?'':num(e.amount),side(r)]})]}
+ if(page==='Trial Balance'){const s=f=>num(a.reduce((t,x)=>t+Math.max(f*x[1].v,0),0));return [['Account','Group','Debit','Credit'],...a.map(([n,x])=>[n,x.g,x.v>0?num(x.v):'',x.v<0?num(-x.v):'']),['TOTAL','',s(1),s(-1)]]}
+ if(page==='Profit & Loss')return [['Account','Group','Amount'],...a.filter(x=>x[1].g==='Income'||x[1].g==='Expense').map(([n,x])=>[n,x.g,num(Math.abs(x.v))]),['NET PROFIT','',num(profit)]];
+ if(page==='Vehicle Profit'){const v={};all().forEach(e=>{const k=e.tanker||'Unassigned';if(e.crGroup==='Income')(v[k]??=[0,0])[0]+=+e.amount;if(e.drGroup==='Expense')(v[k]??=[0,0])[1]+=+e.amount});return [['Vehicle','Income','Expense','Profit'],...Object.entries(v).map(([k,[i,x]])=>[k,num(i),num(x),num(i-x)])]}
+ const as=a.filter(x=>x[1].v>0&&(x[1].g==='Asset'||x[1].g==='Party')),li=a.filter(x=>x[1].g==='Liability'||(x[1].v<0&&(x[1].g==='Party'||x[1].g==='Asset')));
+ const at=as.reduce((s,x)=>s+x[1].v,0),lt=profit-li.reduce((s,x)=>s+x[1].v,0);
+ return [['Side','Account','Amount'],...as.map(([n,x])=>['Asset',n,num(x.v)]),['','TOTAL ASSETS',num(at)],...li.map(([n,x])=>['Liability',n,num(-x.v)]),['Liability','Profit for the year',num(profit)],['','TOTAL LIABILITIES',num(lt)]];
 }
+const PAGES=['Dashboard','New Voucher','Vouchers','Ledger','Trial Balance','Profit & Loss','Balance Sheet','Vehicle Profit'];
+document.body.insertAdjacentHTML('beforeend',`<style>
+#acBtn{position:fixed;right:14px;bottom:14px;z-index:2147483000;padding:12px 18px;border:0;border-radius:30px;background:#1e3a8a;color:#fff;font-weight:700}
+#acBox{display:none;position:fixed;inset:0;z-index:2147483001;background:#f1f5f9;color:#111;font:14px system-ui,sans-serif;flex-direction:column}
+#acTop{background:#1e3a8a;color:#fff;padding:10px;display:flex;justify-content:space-between}
+#acBody{flex:1;display:flex;min-height:0}#acNav{width:170px;background:#0f172a;overflow:auto}#acNav button{display:block;width:100%;padding:13px;text-align:left;border:0;background:none;color:#cbd5e1}#acNav button.on{background:#2563eb;color:#fff}
+#acMain{flex:1;overflow:auto;padding:14px}#acBox input,#acBox select,#acForm button,#acBar button{padding:9px;margin:4px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#111}
+#acBox table{width:100%;border-collapse:collapse;background:#fff}#acBox th,#acBox td{border:1px solid #e2e8f0;padding:8px;text-align:left}#acBox th{background:#e0e7ff}
+@media(max-width:600px){#acBody{flex-direction:column}#acNav{width:auto;display:flex;flex:none}#acNav button{width:auto;white-space:nowrap}}
+@media print{body>*:not(#acBox){display:none!important}#acBox{position:static}#acNav,#acTop,#acBar{display:none!important}}
+</style><button id="acBtn">Accounts</button><div id="acBox"><div id="acTop"><b id="acHead"></b><button id="acClose">Close</button></div><div id="acBody"><div id="acNav">${PAGES.map(p=>`<button data-p="${p}">${p}</button>`).join('')}</div><div id="acMain">
+<h2 id="acTitle"></h2><div id="acForm"><select id="vType"><option>Receipt</option><option>Payment</option><option>Expense</option><option>Contra</option><option>Journal</option><option>Opening</option></select><input id="vDate" type="date">
+<p>Debit <input id="vDr" list="acList" placeholder="Account"><select id="vDg"></select></p><p>Credit <input id="vCr" list="acList" placeholder="Account"><select id="vCg"></select></p>
+<input id="vAmt" type="number" min="0" step="0.01" placeholder="Amount"><input id="vVeh" placeholder="Vehicle no."><input id="vNote" placeholder="Narration"><button id="vSave">Save Voucher</button>
+<p>Receipt: debit Cash/Bank, credit Party. Expense: debit expense, credit Cash/Bank. Opening: debit Party, credit Opening Balance.</p></div>
+<div id="acBar"><select id="acPick"></select><button id="acPrint">Print</button><button id="acCsv">Export CSV</button></div><div id="acOut" style="overflow-x:auto"></div><datalist id="acList"></datalist></div></div></div>`);
+['vDg','vCg'].forEach(i=>$(i).innerHTML=['Party','Asset','Liability','Income','Expense'].map(g=>`<option>${g}</option>`).join(''));
 function draw(){
- view=rows();
- $('acParties').innerHTML=[...new Set((trips||[]).map(t=>t.party))].map(p=>`<option value="${esc(p)}">`).join('');
- $('acOut').innerHTML='<table>'+view.map((r,i)=>'<tr>'+r.map((c,j)=>{
-  if(tab==='book'&&j===6) return i?`<td><button data-del="${esc(c)}">🗑</button></td>`:'<th></th>';
-  return i?`<td>${typeof c==='number'?money(c):esc(c)}</td>`:`<th>${c}</th>`}).join('')+'</tr>').join('')+'</table>';
+ const names=Object.keys(balances()).sort();
+ if(!names.includes(pick))pick=names[0];
+ $('acTitle').textContent=page;
+ document.querySelectorAll('#acNav button').forEach(x=>x.className=x.dataset.p===page?'on':'');
+ $('acList').innerHTML=names.map(n=>`<option value="${esc(n)}">`).join('');
+ $('acForm').style.display=page==='New Voucher'?'block':'none';
+ $('acBar').style.display=$('acOut').style.display=page==='New Voucher'?'none':'block';
+ $('acPick').style.display=page==='Ledger'?'inline':'none';
+ $('acPick').innerHTML=names.map(n=>`<option ${n===pick?'selected':''}>${esc(n)}</option>`).join('');
+ if(page==='New Voucher')return;
+ view=report();
+ $('acOut').innerHTML='<table>'+view.map((r,i)=>'<tr>'+r.map((c,j)=>page==='Vouchers'&&j===6?(i?`<td>${isAdmin()?`<button data-del="${esc(c)}">Delete</button>`:''}</td>`:'<th></th>'):i?`<td>${esc(c)}</td>`:`<th>${c}</th>`).join('')+'</tr>').join('')+'</table>';
 }
-function open(){
- if(!currentUser||!activeCompany) return alert('Pehle login karke company chunein');
- $('acBox').style.display='block'; $('acHead').textContent=` ${activeCompany} (FY ${getFinancialYear()})`;
- $('acDate').value=new Date().toLocaleDateString('en-CA');
- list=[]; draw(); unsub?.();
- unsub=col().onSnapshot(s=>{list=s.docs.map(d=>({id:d.id,...d.data()}));draw()},e=>alert('Accounts load nahi hua: '+e.message));
-}
-$('acBtn').onclick=open;
-$('acClose').onclick=()=>{unsub?.();unsub=null;$('acBox').style.display='none'};
-$('acSave').onclick=()=>{
- const e={type:$('acType').value,date:$('acDate').value,party:$('acParty').value.trim(),tanker:$('acTanker').value.trim().toUpperCase(),mode:$('acMode').value,amount:+$('acAmt').value,note:$('acNote').value,by:currentUser.email};
- if(!e.date||!e.party||!(e.amount>0)) return alert('Date, naam aur amount bharein');
- col().add(e).catch(x=>alert('Save nahi hua: '+x.message));
- $('acAmt').value=$('acNote').value='';
+['vDr','vCr'].forEach((id,i)=>$(id).onchange=()=>{const a=balances()[$(id).value.trim()];if(a)$(i?'vCg':'vDg').value=a.g});
+$('acBtn').onclick=()=>{
+ if(!currentUser||!activeCompany)return alert('Please log in and select a company first.');
+ $('acBox').style.display='flex';$('acHead').textContent=`${activeCompany} | FY ${getFinancialYear()}`;
+ $('vDate').value=new Date().toLocaleDateString('en-CA');list=[];draw();unsub?.();
+ unsub=col().onSnapshot(s=>{list=s.docs.map(d=>({id:d.id,...d.data()}));if(page!=='New Voucher')draw()},e=>alert('Could not load accounts: '+e.message));
 };
-$('acBox').addEventListener('click',ev=>{
- const d=ev.target.dataset;
- if(d.t){tab=d.t;draw()}
- if(d.del&&confirm('Entry delete karein?')) col().doc(d.del).delete().catch(x=>alert(x.message));
-});
-$('acCsv').onclick=()=>{
- const csv=view.map(r=>(tab==='book'?r.slice(0,6):r).map(c=>{let s=String(c??'');if(typeof c==='string'&&/^[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'}).join(',')).join('\n');
- const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download=tab+'.csv';a.click();
+$('acClose').onclick=()=>{unsub?.();$('acBox').style.display='none'};
+$('vSave').onclick=()=>{
+ const dr=$('vDr').value.trim(),cr=$('vCr').value.trim(),amount=+$('vAmt').value,b=balances();
+ if(!$('vDate').value||!dr||!cr||dr===cr||!(amount>0))return alert('Enter date, two different accounts and an amount.');
+ col().add({type:$('vType').value,date:$('vDate').value,dr,cr,drGroup:b[dr]?.g||$('vDg').value,crGroup:b[cr]?.g||$('vCg').value,amount,tanker:$('vVeh').value.trim().toUpperCase(),narration:$('vNote').value,by:currentUser.email}).catch(x=>alert('Not saved: '+x.message));
+ $('vAmt').value=$('vNote').value='';alert('Voucher saved.');
 };
+$('acBox').addEventListener('click',ev=>{const d=ev.target.dataset;if(d.p){page=d.p;draw()}if(d.del&&confirm('Delete this voucher?'))col().doc(d.del).delete().catch(x=>alert(x.message))});
+$('acPick').onchange=e=>{pick=e.target.value;draw()};
+$('acPrint').onclick=()=>window.print();
+$('acCsv').onclick=()=>{const csv=view.map(r=>(page==='Vouchers'?r.slice(0,6):r).map(c=>{let s=String(c??'');if(/^[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'}).join(',')).join('\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download=page+'.csv';a.click()};
 })();
 </script>
 <script>
-document.getElementById("loginPassword")?.insertAdjacentHTML("afterend",'<a href="#" id="forgotPw" style="display:block;margin:6px 0">Password bhool gaye?</a>');
+document.getElementById("loginPassword")?.insertAdjacentHTML("afterend",'<a href="#" id="forgotPw" style="display:block;margin:6px 0">Forgot password?</a>');
 document.getElementById("forgotPw")?.addEventListener("click",e=>{e.preventDefault();const m=document.getElementById("loginEmail").value.trim();
-if(!m) return alert("Pehle email likhein");
-auth.sendPasswordResetEmail(m).then(()=>alert("Reset link email par bhej diya")).catch(x=>alert(x.message));});
+if(!m) return alert("Enter your email first.");
+auth.sendPasswordResetEmail(m).then(()=>alert("Password reset link sent to your email.")).catch(x=>alert(x.message));});
 </script>
 </body>
 </html>
