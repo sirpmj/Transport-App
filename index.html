@@ -3303,6 +3303,7 @@ firebase.initializeApp(firebaseConfig);
 const auth = firebase.auth();
 
 const db = firebase.firestore();
+db.enablePersistence({synchronizeTabs:true}).catch(e=>console.warn("Offline:",e.code));
 
 </script>
 <script>
@@ -3385,7 +3386,6 @@ JSON.stringify(routeRates)
 /* ONLINE SAVE */
 
 if(
-navigator.onLine &&
 currentUser
 ){
 
@@ -3414,7 +3414,7 @@ Date.now()
 
 /* CREATE COMPANY DOC */
 
-await db
+ db
 .collection("transportData")
 .doc(MASTER_ADMIN_UID)
 .collection("companies")
@@ -3425,7 +3425,7 @@ companyName:activeCompany
 
 /* SAVE FY DATA */
 
-await db
+ db
 .collection("transportData")
 .doc(MASTER_ADMIN_UID)
 .collection("companies")
@@ -5456,7 +5456,7 @@ localStorage.setItem(
 JSON.stringify(routeRates)
 );
 
-await saveData();
+saveData();
 
 showRouteFreight();
 
@@ -7249,7 +7249,7 @@ tankers.push(tanker);
 
 /* SAVE */
 
-await saveData();
+saveData();
 
 /* REFRESH */
 
@@ -7301,7 +7301,7 @@ try{
 
 /* SAVE */
 
-await saveData();
+saveData();
 
 /* REFRESH */
 
@@ -12917,5 +12917,74 @@ z-index:-1;
 ">
 </div>
 
+<script>
+/* Accounts module: har entry alag document = multiuser safe, offline queue */
+(()=>{
+const $=id=>document.getElementById(id), money=n=>'₹'+(+n||0).toLocaleString('en-IN',{maximumFractionDigits:2});
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+let list=[],unsub=null,tab='ledger',view=[];
+const col=()=>db.collection('transportData').doc(MASTER_ADMIN_UID).collection('companies').doc(activeCompany).collection('accounts_'+getFinancialYear());
+document.body.insertAdjacentHTML('beforeend',`
+<style>#acBtn{position:fixed;right:14px;bottom:14px;z-index:2147483000;padding:12px 16px;border:0;border-radius:30px;background:#1f7a4d;color:#fff;font-weight:700}
+#acBox{display:none;position:fixed;inset:0;z-index:2147483001;background:#fff;color:#111;overflow:auto;padding:12px;font:14px sans-serif}
+#acBox input,#acBox select,#acBox button{padding:9px;margin:3px;border:1px solid #bbb;border-radius:6px;background:#fff;color:#111}
+#acBox table{width:100%;border-collapse:collapse}#acBox td,#acBox th{border:1px solid #ddd;padding:6px;text-align:left}#acOut{overflow-x:auto}</style>
+<button id="acBtn">💰 Accounts</button>
+<div id="acBox"><button id="acClose">✖ Band karein</button><b id="acHead"></b>
+<div><select id="acType"><option value="receipt">Paisa aaya (Receipt)</option><option value="expense">Kharcha</option><option value="payment">Party/vendor ko Payment</option><option value="opening">Party ka purana baaki</option></select>
+<input id="acDate" type="date"><input id="acParty" placeholder="Party / kharche ka naam" list="acParties"><datalist id="acParties"></datalist>
+<input id="acTanker" placeholder="Gaadi no."><select id="acMode"><option>Cash</option><option>Bank</option><option>UPI</option></select>
+<input id="acAmt" type="number" min="0" placeholder="Amount"><input id="acNote" placeholder="Note"><button id="acSave">Save</button></div>
+<div><button data-t="ledger">Party Ledger</button><button data-t="book">Cash/Bank Book</button><button data-t="pl">Profit-Loss</button><button id="acCsv">CSV Export</button></div>
+<div id="acOut"></div></div>`);
+function rows(){
+ const t=trips||[];
+ if(tab==='book') return [['Date','Type','Naam','Mode','Aaya','Gaya',''],
+  ...list.filter(e=>e.type!=='opening').sort((a,b)=>a.date.localeCompare(b.date)).map(e=>[e.date,e.type,e.party,e.mode,e.type==='receipt'?e.amount:0,e.type==='receipt'?0:e.amount,e.id])];
+ if(tab==='pl'){
+  const v={}, add=(k,i,x)=>{(v[k||'Office/Other']??=[0,0])[i]+=+x||0};
+  t.forEach(r=>add(r.tanker,0,r.totalFreight));
+  list.filter(e=>e.type==='expense').forEach(e=>add(e.tanker,1,e.amount));
+  const r=Object.entries(v).map(([k,[a,b]])=>[k,a,b,a-b]);
+  return [['Gaadi','Freight','Kharcha','Munafa'],...r,['TOTAL',...[1,2,3].map(i=>r.reduce((s,x)=>s+x[i],0))]];
+ }
+ const p={}, add=(k,i,x)=>{if(k)(p[k]??=[0,0])[i]+=+x||0};
+ t.forEach(r=>add(r.party,0,r.totalFreight));
+ list.forEach(e=>{if(e.type==='opening'||e.type==='payment')add(e.party,0,e.amount);if(e.type==='receipt')add(e.party,1,e.amount)});
+ return [['Party','Lena (Debit)','Mila (Credit)','Baaki'],...Object.entries(p).map(([k,[d,c]])=>[k,d,c,d-c])];
+}
+function draw(){
+ view=rows();
+ $('acParties').innerHTML=[...new Set((trips||[]).map(t=>t.party))].map(p=>`<option value="${esc(p)}">`).join('');
+ $('acOut').innerHTML='<table>'+view.map((r,i)=>'<tr>'+r.map((c,j)=>{
+  if(tab==='book'&&j===6) return i?`<td><button data-del="${esc(c)}">🗑</button></td>`:'<th></th>';
+  return i?`<td>${typeof c==='number'?money(c):esc(c)}</td>`:`<th>${c}</th>`}).join('')+'</tr>').join('')+'</table>';
+}
+function open(){
+ if(!currentUser||!activeCompany) return alert('Pehle login karke company chunein');
+ $('acBox').style.display='block'; $('acHead').textContent=` ${activeCompany} (FY ${getFinancialYear()})`;
+ $('acDate').value=new Date().toLocaleDateString('en-CA');
+ list=[]; draw(); unsub?.();
+ unsub=col().onSnapshot(s=>{list=s.docs.map(d=>({id:d.id,...d.data()}));draw()},e=>alert('Accounts load nahi hua: '+e.message));
+}
+$('acBtn').onclick=open;
+$('acClose').onclick=()=>{unsub?.();unsub=null;$('acBox').style.display='none'};
+$('acSave').onclick=()=>{
+ const e={type:$('acType').value,date:$('acDate').value,party:$('acParty').value.trim(),tanker:$('acTanker').value.trim().toUpperCase(),mode:$('acMode').value,amount:+$('acAmt').value,note:$('acNote').value,by:currentUser.email};
+ if(!e.date||!e.party||!(e.amount>0)) return alert('Date, naam aur amount bharein');
+ col().add(e).catch(x=>alert('Save nahi hua: '+x.message));
+ $('acAmt').value=$('acNote').value='';
+};
+$('acBox').addEventListener('click',ev=>{
+ const d=ev.target.dataset;
+ if(d.t){tab=d.t;draw()}
+ if(d.del&&confirm('Entry delete karein?')) col().doc(d.del).delete().catch(x=>alert(x.message));
+});
+$('acCsv').onclick=()=>{
+ const csv=view.map(r=>(tab==='book'?r.slice(0,6):r).map(c=>{let s=String(c??'');if(typeof c==='string'&&/^[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'}).join(',')).join('\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download=tab+'.csv';a.click();
+};
+})();
+</script>
 </body>
 </html>
