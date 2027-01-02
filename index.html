@@ -3497,7 +3497,7 @@ currentUser
 ){
 
 let dataUID =
-"BjwjW1RB8IY5mkf3rVZxlInrOlI3";
+MASTER_ADMIN_UID;
 
 /* NEW FY PATH */
 
@@ -6353,7 +6353,7 @@ try{
 
 if(!currentUser) return;
 
-let dataUID = "BjwjW1RB8IY5mkf3rVZxlInrOlI3";
+let dataUID = MASTER_ADMIN_UID;
 
 let snapshot = await db
 
@@ -12917,5 +12917,102 @@ z-index:-1;
 ">
 </div>
 
+<script>
+/* ===== SAFE SYNC ===== */
+(function(){
+const NAMES=["trips","tankers","customers","routeRates"];
+const empty=()=>({trips:[],tankers:[],customers:[],routeRates:[]});
+const pick=d=>{const o=empty();NAMES.forEach(n=>o[n]=(d&&d[n])||[]);return o;};
+const canon=v=>JSON.stringify(v,(k,x)=>x&&typeof x==="object"&&!Array.isArray(x)?Object.keys(x).sort().reduce((a,c)=>(a[c]=x[c],a),{}):x);
+function index(list,name){
+  const m=new Map(),seen={};
+  list.forEach(x=>{
+    let k=name==="trips"&&x.id?"id:"+x.id:name==="tankers"&&x.vehicleNo?"v:"+x.vehicleNo:canon(x);
+    seen[k]=(seen[k]||0)+1;
+    m.set(k+"#"+seen[k],x);
+  });
+  return m;
+}
+/* base = pichhla sync, local = is phone ka, remote = cloud */
+function merge3(base,local,remote,name){
+  const b=index(base,name),l=index(local,name),r=index(remote,name);
+  b.forEach((v,k)=>{ if(!l.has(k)) r.delete(k); });
+  l.forEach((v,k)=>{ if(!b.has(k)||canon(b.get(k))!==canon(v)) r.set(k,v); });
+  return [...r.values()];
+}
+window.__merge3=merge3;
+
+let loaded=null, queue=Promise.resolve();
+const scopeNow=()=>activeCompany?{company:activeCompany,fy:getFinancialYear()}:null;
+const key=s=>"sync:"+s.company+":"+s.fy;
+const same=(a,b)=>a&&b&&a.company===b.company&&a.fy===b.fy;
+const read=s=>JSON.parse(localStorage.getItem(key(s))||"null")||{data:empty(),base:empty()};
+const write=(s,st)=>localStorage.setItem(key(s),JSON.stringify(st));
+const current=()=>({trips,tankers,customers,routeRates});
+
+function apply(d){
+  ({trips,tankers,customers,routeRates}=pick(JSON.parse(JSON.stringify(d))));
+  NAMES.forEach(n=>localStorage.setItem(n,JSON.stringify(current()[n])));
+  showTrips();loadCustomers();loadTankers();updateDashboard();showRouteFreight();loadRoutePoints();
+}
+
+function sync(s){
+  queue=queue.then(async()=>{
+    if(!navigator.onLine||!currentUser) return;
+    const company=db.collection("transportData").doc(MASTER_ADMIN_UID).collection("companies").doc(s.company);
+    const ref=company.collection(s.fy).doc("data");
+    const sent=read(s);
+    const result=await db.runTransaction(async t=>{
+      let doc=await t.get(ref);
+      if(!doc.exists) doc=await t.get(company);
+      const remote=doc.exists?doc.data():{};
+      const merged=empty(), r=pick(remote);
+      NAMES.forEach(n=>merged[n]=merge3(sent.base[n],sent.data[n],r[n],n));
+      if(NAMES.some(n=>canon(merged[n])!==canon(r[n]))) t.set(ref,merged,{merge:true});
+      return {merged,info:remote.companyInfo||{}};
+    });
+    /* sync ke dauran hui nayi entry bachao */
+    const now=read(s), data=empty();
+    NAMES.forEach(n=>data[n]=merge3(sent.data[n],now.data[n],result.merged[n],n));
+    write(s,{data,base:result.merged});
+    if(same(s,loaded)&&same(s,scopeNow())){
+      localStorage.setItem("companyInfo",JSON.stringify(result.info));
+      apply(data);
+    }
+  }).catch(e=>{console.error("Sync failed",e);showToast("Cloud sync nahi hua. Data phone mein saved hai.","error");});
+  return queue;
+}
+
+saveData=async function(){
+  const s=scopeNow();
+  if(!s||!same(s,loaded)){
+    alert("Company ka data load nahi tha. Entry save nahi hui, dobara karein.");
+    return loadCloudData();
+  }
+  const st=read(s);
+  st.data=pick(current());
+  write(s,st);
+  NAMES.forEach(n=>localStorage.setItem(n,JSON.stringify(current()[n])));
+  sync(s);
+};
+
+loadCloudData=async function(){
+  const s=scopeNow();
+  if(!s) return;
+  if(!localStorage.getItem("legacyBackup")){
+    const old={};NAMES.forEach(n=>old[n]=localStorage.getItem(n));
+    localStorage.setItem("legacyBackup",JSON.stringify(old));
+  }
+  if(!same(s,loaded)) localStorage.removeItem("companyInfo");
+  loaded=s;
+  apply(read(s).data);
+  await sync(s);
+};
+
+const add=addNewCompany;
+addNewCompany=async function(){await add();await loadCloudData();};
+window.addEventListener("online",()=>{if(loaded)sync(loaded);});
+})();
+</script>
 </body>
 </html>
